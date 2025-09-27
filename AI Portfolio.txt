@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""
+Simple static file server + tiny API/contact endpoint using Python standard library only.
+
+Place this file in the same folder as your site files (e.g. ai-portfolio.html).
+Run:
+    python3 server.py
+Then open: http://localhost:8000/ai-portfolio.html
+
+Endpoints:
+- GET /<file>           -> serves files from working directory (defaults to index.html)
+- POST /contact         -> accepts application/x-www-form-urlencoded form data:
+                           name, email, message
+- GET  /api/projects    -> returns a small JSON array of project metadata
+"""
+
+import http.server
+import socketserver
+import urllib.parse
+import json
+import os
+import csv
+from datetime import datetime
+
+PORT = 8000
+HOST = "0.0.0.0"
+MESSAGES_FILE = "messages.csv"
+
+# Minimal project data used by /api/projects
+PROJECTS = [
+    {"id": 1, "title": "Tiny Image Analyzer", "summary": "Client-side brightness classifier demo"},
+    {"id": 2, "title": "Visual Search — Prototype", "summary": "Design and embedding plan"},
+    {"id": 3, "title": "AI Content Helper", "summary": "Prompt-driven landing page copy generator"},
+]
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    # Serve files from current working directory
+    def do_POST(self):
+        # Handle contact form
+        if self.path == "/contact":
+            self.handle_contact()
+        else:
+            self.send_response(404)
+            self.end_headers()
+            self.wfile.write(b"Not Found")
+
+    def do_GET(self):
+        # If request is for /api/projects return JSON
+        if self.path.startswith("/api/projects"):
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            body = json.dumps(PROJECTS, ensure_ascii=False).encode("utf-8")
+            self.wfile.write(body)
+            return
+
+        # default: serve static files (SimpleHTTPRequestHandler behavior)
+        # If requesting root, serve index.html if present
+        if self.path == "/" or self.path == "":
+            # prefer ai-portfolio.html if exists
+            if os.path.exists("ai-portfolio.html"):
+                self.path = "/ai-portfolio.html"
+            else:
+                self.path = "/index.html"
+        return http.server.SimpleHTTPRequestHandler.do_GET(self)
+
+    def handle_contact(self):
+        # Only accept proper content-type
+        content_type = self.headers.get("Content-Type", "")
+        length = int(self.headers.get("Content-Length", "0"))
+        raw = self.rfile.read(length)
+
+        # support two common encodings: urlencoded and JSON
+        data = {}
+        if "application/x-www-form-urlencoded" in content_type:
+            parsed = urllib.parse.parse_qs(raw.decode("utf-8"), keep_blank_values=True)
+            # parse_qs returns values as lists
+            data = {k: v[0] if v else "" for k, v in parsed.items()}
+        elif "application/json" in content_type:
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except Exception:
+                data = {}
+        else:
+            # unsupported media type
+            self.send_response(415)
+            self.end_headers()
+            self.wfile.write(b"Unsupported Media Type. Use application/x-www-form-urlencoded or application/json.")
+            return
+
+        name = data.get("name", "").strip()
+        email = data.get("email", "").strip()
+        message = data.get("message", "").strip()
+
+        if not name or not email or not message:
+            self.send_response(400)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            payload = {"ok": False, "error": "name, email and message are required"}
+            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+
+        # Save to CSV (append)
+        row = {
+            "timestamp": datetime.utcnow().isoformat() + "Z",
+            "name": name,
+            "email": email,
+            "message": message.replace("\n", "\\n"),
+        }
+        write_headers = not os.path.exists(MESSAGES_FILE)
+        try:
+            with open(MESSAGES_FILE, "a", newline="", encoding="utf-8") as f:
+                writer = csv.DictWriter(f, fieldnames=["timestamp", "name", "email", "message"])
+                if write_headers:
+                    writer.writeheader()
+                writer.writerow(row)
+        except Exception as e:
+            # couldn't write file
+            self.send_response(500)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.end_headers()
+            payload = {"ok": False, "error": "Failed to save message: " + str(e)}
+            self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+
+        # Respond success
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.end_headers()
+        payload = {"ok": True, "message": "Saved"}
+        self.wfile.write(json.dumps(payload).encode("utf-8"))
+
+
+if __name__ == "__main__":
+    # Print helpful info
+    print("Starting simple server at http://{host}:{port}/".format(host="localhost", port=PORT))
+    print("Serving files from:", os.getcwd())
+    print("Contact POST endpoint: http://localhost:{port}/contact".format(port=PORT))
+    print("Projects API: http://localhost:{port}/api/projects".format(port=PORT))
+    try:
+        with socketserver.TCPServer((HOST, PORT), Handler) as httpd:
+            httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\nServer stopped by user")
